@@ -260,6 +260,15 @@ module.exports = function (config) {
       }
     },
 
+    // Persist a skip in BC so a cold start or another browser cannot re-queue it.
+    async skipDispatch(transactionType, documentNo, stationCode, requestedBy) {
+      return await api(apiBase + '/ODataV4/TreasureSignature_SkipDispatchByKey', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transactionType, documentNo, stationCode, requestedBy })
+      });
+    },
+
     // POST the signature to the OData function
     async saveSignature(transactionType, documentNo, base64Image) {
       base64Image = String(base64Image || '');

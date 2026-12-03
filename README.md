@@ -29,7 +29,7 @@ PORT=3000
 - `GET /s/:station` - Wacom signpad (requires station match)
 - `GET /m/:station` - monitoring view with live strokes
 - `POST /api/login` / `POST /api/logout`
-- `POST /api/session` / `GET /api/session/current` / `DELETE /api/session`
+- `POST /api/session` / `GET /api/session/current` / `POST /api/session/skip`
 
 ## Deploy to Railway
 Connect repo, set env vars above. `config.json` is gitignored - never commit secrets.
@@ -53,3 +53,9 @@ Run `npm test` (Node 18 or later) for authentication, station isolation, token r
 ## Hosting limits
 
 Document sessions and live strokes remain in process memory, as in the original implementation. For reliable operation across multiple serverless instances or cold starts, use shared session storage/pub-sub or a persistent server. The BC dispatch is authoritative, but a live canvas or retry PDF is not durable across process loss. The existing PDF renderer is still a single-page layout; long vouchers require pagination.
+
+## Skipping stuck requests
+
+Publish DigitalSignature 1.0.0.2 before using **Skip document**. The confirmation closes the pending request through TreasureSignature_SkipDispatchByKey on the existing TreasureSignature service. BC records Skipped status and operator/time, keeps the audit row and received signature/PDF, and frees the station. A skip does not finish a missing PDF or replace a previously received signature. Completed requests remain Signed. Reopening a Signed/Skipped request with a new signature revision is not supported.
+
+Save and skip require the current dispatch-bound session ID. The server verifies a request is still pending in BC before uploading a signature. A failed BC skip keeps the current document available. No local-only dismissal or DELETE fallback is used.

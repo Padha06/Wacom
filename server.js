@@ -60,8 +60,6 @@ async function verifyUser(identity) {
 // ---- Signing sessions keyed by station ----
 const sessions = new Map();
 
-function newSessionId() { return crypto.randomBytes(8).toString('hex'); }
-
 function mapTransaction(rec) {
   return {
     transactionType: rec.transactionType,
@@ -158,7 +156,7 @@ const signedDispatches = new Map();
 async function checkDispatchQueue(station, force) {
   const now = Date.now();
   const last = lastDispatchCheck.get(station) || 0;
-  if (!force && now - last < 700) return null;
+  if (!force && now - last < 700) return undefined;
   lastDispatchCheck.set(station, now);
   return await bc.getOpenDispatch(station);
 }
@@ -172,9 +170,10 @@ async function cachedTransaction(tt, dn) {
   return rec;
 }
 
-function makeSession(station, tt, dn, record) {
+function makeSession(station, tt, dn, record, assignedOn) {
   const sesh = {
-    id: newSessionId(),
+    // Stable across serverless instances, bound to this persisted dispatch generation.
+    id: crypto.createHash('sha256').update(JSON.stringify([station, tt, dn, assignedOn || ''])).digest('hex').slice(0, 32),
     station,
     transactionType: tt,
     documentNo: dn,
@@ -195,8 +194,12 @@ async function ensureActiveSession(station) {
   // When idle (no session yet), query immediately so a newly dispatched document
   // appears on the very next poll (~1s). When a session is active, throttle.
   const dispatch = await checkDispatchQueue(station, !cur || cur.status === 'signed');
+  if (dispatch === undefined) return cur || null;
   if (!dispatch) {
-    return (cur && cur.status !== 'signed') ? cur : null;
+    if (cur && ['saving', 'skipping'].includes(cur.status)) return cur;
+    if (cur) sendEvent(cur, 'cancelled', {});
+    sessions.delete(station);
+    return null;
   }
 
   // Prevent re-appearance: a submitted document will never re-appear unless
@@ -220,7 +223,7 @@ async function ensureActiveSession(station) {
   if (cur && cur.strokes.length > 0 && cur.status !== 'signed') return cur;
   try {
     const record = await cachedTransaction(dispatch.transactionType, dispatch.documentNo);
-    return makeSession(station, dispatch.transactionType, dispatch.documentNo, record);
+    return makeSession(station, dispatch.transactionType, dispatch.documentNo, record, dispatch.assignedOn);
   } catch (err) {
     console.error('[server] cachedTransaction failed for', dispatch, err.message);
     return null;
@@ -384,12 +387,18 @@ const handler = async (req, res) => {
 
       if (p === '/api/session/save' && req.method === 'POST') {
         const body = JSON.parse((await readBody(req)) || '{}');
-        if (sesh.status === 'saving') return sendJson(res, 409, { error: 'This document is already being saved.' });
+        if (body.sessionId !== sesh.id) return sendJson(res, 409, { error: 'The station request changed. Refresh before submitting.' });
+        if (['saving', 'skipping'].includes(sesh.status)) return sendJson(res, 409, { error: 'This request is already being processed.' });
         if (sesh.status === 'signed') return sendJson(res, 200, { ok: true, pdfUploaded: true, fileName: sesh.pdfFileName, savedAt: sesh.savedAt });
         if (!body.base64) return sendJson(res, 400, { error: 'base64 required' });
         sesh.status = 'saving';
         sendEvent(sesh, 'status', { status: 'saving' });
         try {
+          const pending = await bc.getOpenDispatch(station);
+          if (!pending || pending.transactionType !== sesh.transactionType || pending.documentNo !== sesh.documentNo) {
+            sessions.delete(station);
+            return sendJson(res, 409, { error: 'This request is no longer pending. Refresh to load the next document.' });
+          }
           await bc.saveSignature(sesh.transactionType, sesh.documentNo, body.base64);
           // Keep the exact generated PDF for retry if the upload response is lost.
           const imageHash = crypto.createHash('sha256').update(body.base64).digest('hex');
@@ -422,15 +431,33 @@ const handler = async (req, res) => {
           });
         } catch (err) {
           sesh.status = 'signing';
-          sesh.error = String(err.message || err);
+          sesh.error = /A different signature has already been received for this dispatch/i.test(String(err.message || err))
+            ? 'Business Central already holds a signature for this request. Use Skip document to release the station. Any saved signature and PDF will be kept.'
+            : String(err.message || err);
           sendEvent(sesh, 'error', { message: sesh.error });
           return sendJson(res, 500, { error: sesh.error });
         }
       }
 
-      if (p === '/api/session' && req.method === 'DELETE') {
-        sessions.delete(station);
-        return sendJson(res, 200, { ok: true });
+      if (p === '/api/session/skip' && req.method === 'POST') {
+        const body = JSON.parse((await readBody(req)) || '{}');
+        if (body.sessionId !== sesh.id) return sendJson(res, 409, { error: 'The station request changed. Refresh before skipping.' });
+        if (['saving', 'skipping'].includes(sesh.status)) return sendJson(res, 409, { error: 'This request is already being processed.' });
+        const previousStatus = sesh.status;
+        sesh.status = 'skipping';
+        try {
+          await bc.skipDispatch(sesh.transactionType, sesh.documentNo, station, identity.username);
+          sendEvent(sesh, 'cancelled', {});
+          sessions.delete(station);
+          lastDispatchCheck.delete(station);
+          txCache.delete(sesh.transactionType + '\u0000' + sesh.documentNo);
+          return sendJson(res, 200, { ok: true });
+        } catch (err) {
+          sesh.status = previousStatus;
+          const message = String(err.message || err);
+          return sendJson(res, 502, { error: /404|Resource not found/.test(message)
+            ? 'Publish DigitalSignature 1.0.0.2 in Business Central to enable skipping requests.' : message });
+        }
       }
 
       return sendJson(res, 404, { error: 'unknown api path' });
