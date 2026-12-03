@@ -71,6 +71,18 @@ test('cross-origin changes and arbitrary document selection are blocked', async 
   const r=await request('/api/session',post({transactionType:'ANOTHER',documentNo:'OTHER'})); assert.equal(r.status,400);
   assert.equal(calls.length,0);
 });
+test('monitor events preserve their SSE event names and payloads', async () => {
+  assert.equal((await request('/api/session',post())).status,200);
+  const response=await request('/api/session/events',{headers:{Cookie:cookie}});
+  assert.equal(response.status,200);
+  const reader=response.body.getReader();
+  const initial=new TextDecoder().decode((await reader.read()).value);
+  assert.match(initial,/event: snapshot/);
+  await request('/api/session/stroke',post({points:[{x:0.1,y:0.2},{x:0.3,y:0.4}]}));
+  const next=new TextDecoder().decode((await reader.read()).value);
+  assert.match(next,/event: stroke\ndata: \{"index":0,"points":/);
+  await reader.cancel();
+});
 test('PDF failure stays retryable; completion occurs only after both uploads', async () => {
   assert.equal((await request('/api/session',post())).status,200);
   pdfFails=true;
