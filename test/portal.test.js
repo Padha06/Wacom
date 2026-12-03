@@ -7,13 +7,17 @@ process.env.VERCEL = '1';
 process.env.AUTH_SECRET = 'test-only-session-key-not-a-deployment-secret';
 const calls = [];
 let pdfFails = false;
+let signatureFails = false;
+let skipFails = false;
+let hasPending = true;
 const sample = { transactionType: 'TEST TYPE', documentNo: 'TEST-001', primaryContactCode: 'CONTACT-1', vendorName: 'Demo beneficiary', treasuryTransactionLines: [] };
 const assignedOn = new Date(Date.now() - 10000).toISOString();
 const adapter = {
   validateSignpadUser: async (u, s) => u === 'OPERATOR' && s === 'KIN002' ? { matched:true, active:true, userId:u, stationCode:s } : { notFound:true },
-  getOpenDispatch: async s => s === 'KIN002' ? { transactionType:sample.transactionType, documentNo:sample.documentNo, assignedOn } : null,
+  getOpenDispatch: async s => s === 'KIN002' && hasPending ? { transactionType:sample.transactionType, documentNo:sample.documentNo, assignedOn } : null,
   getTreasuryTransaction: async () => sample,
-  saveSignature: async (...args) => { calls.push(['signature', ...args]); },
+  saveSignature: async (...args) => { calls.push(['signature', ...args]); if(signatureFails) throw new Error('A different signature has already been received for this dispatch.'); },
+  skipDispatch: async (...args) => { calls.push(['skip', ...args]); if(skipFails) throw new Error('Simulated BC skip failure'); hasPending=false; return {value:'Skipped'}; },
   uploadDocument: async (...args) => { calls.push(['pdf', ...args]); if(pdfFails) throw new Error('Simulated PDF upload failure'); },
   completeDispatch: async () => { calls.push(['complete']); }
 };
@@ -37,7 +41,7 @@ test('unsigned routes and every document API reject station-only access', async 
     const r = await request(path); assert.equal(r.status,302,path); assert.equal(r.headers.get('location'),'/');
   }
   for(const path of ['/api/status','/api/session/current','/api/session/events']) assert.equal((await request(path+'?station=KIN002')).status,401,path);
-  for(const path of ['/api/session','/api/session/save','/api/session/stroke']) assert.equal((await request(path+'?station=KIN002',post({},null))).status,401,path);
+  for(const path of ['/api/session','/api/session/save','/api/session/stroke','/api/session/skip']) assert.equal((await request(path+'?station=KIN002',post({},null))).status,401,path);
   assert.equal((await request('/api/debug')).status,404);
   assert.equal(calls.length,0);
 });
@@ -83,15 +87,47 @@ test('monitor events preserve their SSE event names and payloads', async () => {
   assert.match(next,/event: stroke\ndata: \{"index":0,"points":/);
   await reader.cancel();
 });
+test('signature conflict can be skipped durably; failed skips preserve the session', async () => {
+  const session=await (await request('/api/session',post())).json();
+  const before=calls.filter(c=>c[0]==='skip').length;
+  assert.equal((await request('/api/session/skip',post({sessionId:'stale'}))).status,409);
+  assert.equal((await request('/api/session/skip?station=KIN001',post({sessionId:session.id}))).status,403);
+  assert.equal(calls.filter(c=>c[0]==='skip').length,before);
+  signatureFails=true;
+  const conflict=await request('/api/session/save',post({sessionId:session.id,base64:'DIFFERENT_SIGNATURE'}));
+  assert.equal(conflict.status,500);
+  assert.match((await conflict.json()).error,/Use Skip document/);
+  signatureFails=false;
+  skipFails=true;
+  assert.equal((await request('/api/session/skip',post({sessionId:session.id}))).status,502);
+  assert.equal((await (await request('/api/session/current',{headers:{Cookie:cookie}})).json()).id,session.id);
+  skipFails=false;
+  assert.equal((await request('/api/session/skip',post({sessionId:session.id}))).status,200);
+  assert.deepEqual(calls.filter(c=>c[0]==='skip').at(-1),['skip','TEST TYPE','TEST-001','KIN002','OPERATOR']);
+  assert.equal((await request('/api/session/current',{headers:{Cookie:cookie}})).status,404);
+  assert.equal((await request('/api/session',post())).status,404);
+  hasPending=true; sample.documentNo='TEST-002';
+});
+test('stale sessions cannot save a request that is no longer pending in BC', async () => {
+  const session=await (await request('/api/session',post())).json();
+  const before=calls.filter(c=>c[0]==='signature').length;
+  hasPending=false;
+  const response=await request('/api/session/save',post({sessionId:session.id,base64:'STALE_SIGNATURE'}));
+  assert.equal(response.status,409);
+  assert.equal(calls.filter(c=>c[0]==='signature').length,before);
+  assert.equal((await request('/api/session/current',{headers:{Cookie:cookie}})).status,404);
+  hasPending=true;
+});
 test('PDF failure stays retryable; completion occurs only after both uploads', async () => {
   assert.equal((await request('/api/session',post())).status,200);
+  const session=await (await request('/api/session/current',{headers:{Cookie:cookie}})).json();
   pdfFails=true;
-  const failed=await request('/api/session/save',post({base64:'TEST_SIGNATURE'})); assert.equal(failed.status,500);
+  const failed=await request('/api/session/save',post({base64:'TEST_SIGNATURE',sessionId:session.id})); assert.equal(failed.status,500);
   assert.match((await failed.json()).error,/PDF upload failure/);
   const state=await (await request('/api/session/current',{headers:{Cookie:cookie}})).json(); assert.equal(state.status,'signing');
   assert.equal(calls.filter(c=>c[0]==='complete').length,0);
   pdfFails=false;
-  const done=await request('/api/session/save',post({base64:'TEST_SIGNATURE'})); assert.equal(done.status,200); assert.equal((await done.json()).pdfUploaded,true);
+  const done=await request('/api/session/save',post({base64:'TEST_SIGNATURE',sessionId:session.id})); assert.equal(done.status,200); assert.equal((await done.json()).pdfUploaded,true);
   const uploads=calls.filter(c=>c[0]==='pdf'); assert.equal(uploads.length,2); assert.equal(uploads[0][3],uploads[1][3]); assert.equal(uploads[0][4],uploads[1][4]);
   assert.equal(calls.filter(c=>c[0]==='build').length,1);
   assert.equal((await (await request('/api/session/current',{headers:{Cookie:cookie}})).json()).status,'signed');
