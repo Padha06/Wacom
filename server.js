@@ -228,9 +228,8 @@ async function ensureActiveSession(station) {
 }
 
 function sendEvent(sesh, name, data) {
-  const msg = 'event: ' + name + '\ndata: ' + JSON.stringify(data) + '\n\n';
   for (const push of sesh.subscribers) {
-    try { push(msg); } catch (e) {}
+    try { push(name, data); } catch (e) {}
   }
 }
 
