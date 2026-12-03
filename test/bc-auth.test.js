@@ -3,6 +3,28 @@ const assert=require('node:assert/strict');
 const realFetch=global.fetch;
 const makeBC=require('../bc.js');
 after(()=>{global.fetch=realFetch;});
+test('recapture adapter carries the persisted request ID through all writes without unsafe fallback',async()=>{
+  const requestId='11111111-1111-4111-8111-111111111111';
+  const actions=[];
+  global.fetch=async(url,options)=>{
+    if(String(url).includes('/token')) return new Response(JSON.stringify({access_token:'mock-token',expires_in:3600}),{status:200});
+    if(String(url).includes('signpadUsers')) return new Response('{"value":[]}',{status:200});
+    if(String(url).includes('signpadDispatches')) return new Response(JSON.stringify({value:[{Transaction_Type:'TEST',Document_No:'DOC-1',Station_Code:'KIN002',Request_ID:requestId,Assigned_On:'2026-12-01T00:00:00Z'}]}),{status:200});
+    actions.push(String(url));
+    assert.equal(JSON.parse(options.body).requestId,requestId);
+    if(String(url).includes('UploadDocumentForRequest')) return new Response('{"error":{"message":"request replaced"}}',{status:400});
+    return new Response('{"value":"OK"}',{status:200});
+  };
+  const bc=makeBC({tenantId:'demo',environment:'sandbox',company:'Demo',clientId:'mock',clientSecret:'mock'});
+  assert.equal((await bc.getOpenDispatch('KIN002')).requestId,requestId);
+  await bc.saveSignature('TEST','DOC-1','PNG',requestId);
+  await bc.skipDispatch('TEST','DOC-1','KIN002','OPERATOR',requestId);
+  await assert.rejects(()=>bc.uploadDocument('TEST','DOC-1','signed.pdf','PDF',requestId),/request replaced/);
+  assert.equal(actions.length,3);
+  assert.match(actions[0],/TreasureSignature_UploadSignatureForRequest/);
+  assert.match(actions[1],/TreasureSignature_SkipRequestByKey/);
+  assert.match(actions[2],/TreasureSignature_UploadDocumentForRequest/);
+});
 test('skip calls the existing signature service with station and operator context',async()=>{
   global.fetch=async(url,options)=>{
     if(String(url).includes('/token')) return new Response(JSON.stringify({access_token:'mock-token',expires_in:3600}),{status:200});
