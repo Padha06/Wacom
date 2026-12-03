@@ -2,6 +2,7 @@ var pad = null;
 var currentSession = null;
 var handledId = null;
 var saving = false;
+var submittedImage = null;
 
 function setStatus(text, cls) {
   var el = document.getElementById('status');
@@ -22,6 +23,7 @@ function showNoSession() {
 }
 
 function showSession(s) {
+  submittedImage = null;
   document.getElementById('noSession').classList.add('hidden');
   document.getElementById('successBox').classList.add('hidden');
   document.getElementById('signView').classList.remove('hidden');
@@ -29,6 +31,7 @@ function showSession(s) {
   var paper = renderReport(document.getElementById('reportPaper'), s.record);
   var canvas = paper.querySelector('.sig-canvas');
   document.getElementById('signatureSlot').replaceChildren(paper.querySelector('.sign-row'));
+  document.getElementById('signatureSlot').classList.remove('capture-locked');
   document.getElementById('signingDocument').textContent = s.record.documentNo;
   document.getElementById('signingPayee').textContent = s.record.vendorName || s.record.customerName || '—';
   pad = new SignaturePad(canvas, {
@@ -66,7 +69,7 @@ async function postStroke(points) {
 
 function initPad() {
   document.getElementById('btnClear').addEventListener('click', function () {
-    if (pad) pad.clear();
+    if (pad && !saving && !submittedImage) pad.clear();
   });
 
   document.getElementById('btnSave').addEventListener('click', async function () {
@@ -76,6 +79,8 @@ function initPad() {
       return;
     }
     saving = true;
+    submittedImage = submittedImage || pad.dataUrl();
+    document.getElementById('signatureSlot').classList.add('capture-locked');
     document.getElementById('btnSave').disabled = true;
     document.getElementById('btnClear').disabled = true;
     setStatus('Saving signature…', 'saving');
@@ -83,14 +88,14 @@ function initPad() {
       var res = await stationFetch(apiUrl('/api/session/save'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ base64: pad.dataUrl() })
+        body: JSON.stringify({ base64: submittedImage })
       });
       if (!res.ok) {
         var err = await res.json();
         setStatus('Save failed: ' + (err.error || res.status), 'error');
         saving = false;
         document.getElementById('btnSave').disabled = false;
-        document.getElementById('btnClear').disabled = false;
+        document.getElementById('btnClear').disabled = true;
         return;
       }
       var data = await res.json();
@@ -116,7 +121,7 @@ function initPad() {
       setStatus('Save failed: ' + e.message, 'error');
       saving = false;
       document.getElementById('btnSave').disabled = false;
-      document.getElementById('btnClear').disabled = false;
+      document.getElementById('btnClear').disabled = true;
     }
   });
 }
