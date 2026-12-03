@@ -1,26 +1,3 @@
-// Monitor (laptop): shows ONLY the document dispatched from Business Central as a report,
-// with a live view of the signature being captured on the signpad.
-var STATION = '';
-(function () {
-  var m = window.location.pathname.match(/^\/[sm]\/([A-Za-z0-9_-]+)/i);
-  if (m) STATION = m[1].toUpperCase();
-  var q = new URLSearchParams(window.location.search);
-  var tok = q.get('token');
-  if (tok && typeof localStorage !== 'undefined') {
-    localStorage.setItem('ws_token', tok);
-  }
-})();
-
-function apiUrl(p) {
-  var q = new URLSearchParams(window.location.search);
-  var tok = q.get('token') || (typeof localStorage !== 'undefined' ? localStorage.getItem('ws_token') : '');
-  var params = [];
-  if (STATION) params.push('station=' + encodeURIComponent(STATION));
-  if (tok) params.push('token=' + encodeURIComponent(tok));
-  if (params.length === 0) return p;
-  return p + (p.indexOf('?') >= 0 ? '&' : '?') + params.join('&');
-}
-
 var monitor = null;
 var session = null;
 var es = null;
@@ -41,7 +18,7 @@ function setToken(text, cls) {
 function showWaiting() {
   document.getElementById('waitView').classList.remove('hidden');
   document.getElementById('reportView').classList.add('hidden');
-  document.title = 'Signing Monitor';
+  document.title = 'Signature monitor · S&K Treasury';
 }
 
 function showReport(rec) {
@@ -62,14 +39,10 @@ function closeStream() {
 
 async function refreshTokenStatus() {
   try {
-    var res = await fetch(apiUrl('/api/status'));
+    var res = await stationFetch(apiUrl('/api/status'));
     if (!res.ok) return;
     var j = await res.json();
-    if (j.token && j.token.cached) {
-      setToken('Token: refreshed · ' + j.token.expiresInSeconds + 's left', 'ready');
-    } else {
-      setToken('Token: none yet', 'waiting');
-    }
+    setToken('Station connected', 'ready');
   } catch (e) {}
 }
 
@@ -88,7 +61,7 @@ function alertUser() {
     o.onended = function () { try { ctx.close(); } catch (e) {} };
   } catch (e) {}
   try { window.focus(); } catch (e) {}
-  document.title = '! SIGN HERE - Signing Monitor';
+  document.title = 'Document ready · S&K Treasury';
 }
 
 function setPageTitle(t) {
@@ -100,7 +73,7 @@ async function waitForDispatch() {
   polling = true;
   try {
     setStatus('Waiting for a dispatch from Business Central…', 'waiting');
-    var res = await fetch(apiUrl('/api/session'), {
+    var res = await stationFetch(apiUrl('/api/session'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({})

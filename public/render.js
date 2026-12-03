@@ -48,7 +48,7 @@ function renderReport(container, rec) {
   corpInfo.className = 'corp-info';
   corpInfo.innerHTML = 
     '<div class="corp-name">S&K SUPERMARCHE RDC</div>' +
-    '<div class="corp-details">Distribution &bull; Kinshasa &bull; Lubumbashi &bull; Goma &bull; RDC</div>' +
+    '<div class="corp-details">Distribution &bull; Lubumbashi &bull; Gombe &bull; Kolwezi &bull; RDC</div>' +
     '<div class="corp-dept">DIRECTION FINANCIÈRE &bull; DÉPARTEMENT TRÉSORERIE</div>';
 
   header.appendChild(logoBox);
@@ -60,7 +60,7 @@ function renderReport(container, rec) {
   titleRow.className = 'paper-title-row';
   titleRow.innerHTML = 
     '<div class="title-main">BON DE PAIEMENT / TREASURY TRANSACTION</div>' +
-    '<div class="doc-badge">DOC: ' + (rec.documentNo || '—') + '</div>';
+    '<div class="doc-badge">DOC: ' + escapeHtml(rec.documentNo || '—') + '</div>';
   paper.appendChild(titleRow);
 
   // 3. Document Metadata Grid
@@ -237,3 +237,4 @@ function renderPicker(tableBody, records) {
     });
   });
 }
+function escapeHtml(value) { return String(value).replace(/[&<>"']/g, function(c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
