@@ -170,10 +170,15 @@ async function cachedTransaction(tt, dn) {
   return rec;
 }
 
-function makeSession(station, tt, dn, record, assignedOn) {
+function requestIdentity(station, tt, dn, assignedOn, requestId) {
+  return crypto.createHash('sha256').update(JSON.stringify([station, tt, dn, requestId || assignedOn || ''])).digest('hex').slice(0, 32);
+}
+
+function makeSession(station, tt, dn, record, assignedOn, requestId) {
   const sesh = {
     // Stable across serverless instances, bound to this persisted dispatch generation.
-    id: crypto.createHash('sha256').update(JSON.stringify([station, tt, dn, assignedOn || ''])).digest('hex').slice(0, 32),
+    id: requestIdentity(station, tt, dn, assignedOn, requestId),
+    requestId: requestId || null,
     station,
     transactionType: tt,
     documentNo: dn,
@@ -204,26 +209,23 @@ async function ensureActiveSession(station) {
 
   // Prevent re-appearance: a submitted document will never re-appear unless
   // re-dispatched via "Take Vendor Signature" with a newer timestamp in BC.
-  const signKey = station + ':' + dispatch.transactionType + ':' + dispatch.documentNo;
-  const signedAt = signedDispatches.get(signKey) || 0;
-  const dispatchTime = dispatch.assignedOn ? new Date(dispatch.assignedOn).getTime() : 0;
-  if (signedAt && (!dispatchTime || dispatchTime <= signedAt)) {
-    return (cur && cur.status !== 'signed') ? cur : null;
+  const dispatchId = requestIdentity(station, dispatch.transactionType, dispatch.documentNo, dispatch.assignedOn, dispatch.requestId);
+  if (signedDispatches.has(dispatchId)) {
+    return cur && cur.id === dispatchId ? cur : null;
   }
 
   // Same dispatch as the current session -> keep it (do not reset the canvas).
   if (cur && cur.status !== 'signed' &&
       cur.transactionType === dispatch.transactionType &&
-      cur.documentNo === dispatch.documentNo) {
+      cur.documentNo === dispatch.documentNo && cur.id === dispatchId) {
     return cur;
   }
-  // A different dispatch arrived (e.g. a new "Take Vendor Signature" action).
-  // Switch to the newest one, but only if the user hasn't started signing yet;
-  // never wipe a signature in progress.
-  if (cur && cur.strokes.length > 0 && cur.status !== 'signed') return cur;
+  // A confirmed recapture invalidates the previous request, including its drawing.
+  if (cur && cur.id !== dispatchId) sendEvent(cur, 'cancelled', {});
+  txCache.delete(dispatch.transactionType + '\u0000' + dispatch.documentNo);
   try {
     const record = await cachedTransaction(dispatch.transactionType, dispatch.documentNo);
-    return makeSession(station, dispatch.transactionType, dispatch.documentNo, record, dispatch.assignedOn);
+    return makeSession(station, dispatch.transactionType, dispatch.documentNo, record, dispatch.assignedOn, dispatch.requestId);
   } catch (err) {
     console.error('[server] cachedTransaction failed for', dispatch, err.message);
     return null;
@@ -396,24 +398,23 @@ const handler = async (req, res) => {
         sendEvent(sesh, 'status', { status: 'saving' });
         try {
           const pending = await bc.getOpenDispatch(station);
-          if (!pending || pending.transactionType !== sesh.transactionType || pending.documentNo !== sesh.documentNo) {
-            sessions.delete(station);
+          if (!pending || requestIdentity(station, pending.transactionType, pending.documentNo, pending.assignedOn, pending.requestId) !== sesh.id) {
+            if (sessions.get(station)?.id === sesh.id) sessions.delete(station);
             return sendJson(res, 409, { error: 'This request is no longer pending. Refresh to load the next document.' });
           }
-          await bc.saveSignature(sesh.transactionType, sesh.documentNo, body.base64);
+          await bc.saveSignature(sesh.transactionType, sesh.documentNo, body.base64, sesh.requestId);
           // Keep the exact generated PDF for retry if the upload response is lost.
           const imageHash = crypto.createHash('sha256').update(body.base64).digest('hex');
           if (sesh.imageHash && sesh.imageHash !== imageHash) throw new Error('Retry with the original signature. A different signature has already been received.');
           sesh.imageHash = imageHash;
           if (!sesh.pdfBase64) sesh.pdfBase64 = await buildSignedPdf(sesh.record, body.base64);
           if (!sesh.pdfFileName) sesh.pdfFileName = makeFileName();
-          await bc.uploadDocument(sesh.transactionType, sesh.documentNo, sesh.pdfFileName, sesh.pdfBase64);
+          await bc.uploadDocument(sesh.transactionType, sesh.documentNo, sesh.pdfFileName, sesh.pdfBase64, sesh.requestId);
           const pdfResult = { fileName: sesh.pdfFileName, pdfUploaded: true, pdfError: null };
           sesh.status = 'signed';
           sesh.error = null;
           sesh.savedAt = new Date().toISOString();
-          const signKey = station + ':' + sesh.transactionType + ':' + sesh.documentNo;
-          signedDispatches.set(signKey, Date.now());
+          signedDispatches.set(sesh.id, Date.now());
           sendEvent(sesh, 'pdfSaved', { fileName: pdfResult.fileName });
           // UploadDocumentByKey already marks the AL dispatch Signed atomically.
           sendEvent(sesh, 'saved', { savedAt: sesh.savedAt });
@@ -447,9 +448,9 @@ const handler = async (req, res) => {
         const previousStatus = sesh.status;
         sesh.status = 'skipping';
         try {
-          await bc.skipDispatch(sesh.transactionType, sesh.documentNo, station, identity.username);
+          await bc.skipDispatch(sesh.transactionType, sesh.documentNo, station, identity.username, sesh.requestId);
           sendEvent(sesh, 'cancelled', {});
-          sessions.delete(station);
+          if (sessions.get(station)?.id === sesh.id) sessions.delete(station);
           lastDispatchCheck.delete(station);
           txCache.delete(sesh.transactionType + '\u0000' + sesh.documentNo);
           return sendJson(res, 200, { ok: true });

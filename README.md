@@ -56,6 +56,12 @@ Document sessions and live strokes remain in process memory, as in the original 
 
 ## Skipping stuck requests
 
-Publish DigitalSignature 1.0.0.2 before using **Skip document**. The confirmation closes the pending request through TreasureSignature_SkipDispatchByKey on the existing TreasureSignature service. BC records Skipped status and operator/time, keeps the audit row and received signature/PDF, and frees the station. A skip does not finish a missing PDF or replace a previously received signature. Completed requests remain Signed. Reopening a Signed/Skipped request with a new signature revision is not supported.
+Publish DigitalSignature 1.0.0.2 before using **Skip document**. The confirmation closes the pending request through TreasureSignature_SkipDispatchByKey on the existing TreasureSignature service. BC records Skipped status and operator/time, keeps the audit row and received signature/PDF, and frees the station. A skip does not finish a missing PDF or replace a previously received signature. Completed requests remain Signed. Reopening a Signed/Skipped request with a new signature revision is supported after publishing DigitalSignature 1.0.0.3.
 
 Save and skip require the current dispatch-bound session ID. The server verifies a request is still pending in BC before uploading a signature. A failed BC skip keeps the current document available. No local-only dismissal or DELETE fallback is used.
+
+## Recapturing a signature
+
+Publish DigitalSignature 1.0.0.3. In Business Central, Take Vendor Signature asks for confirmation before retaking an existing signature. A fresh Request_ID identifies each attempt; the portal resets its canvas and transaction cache for a new attempt, even for the same document. Signature, PDF, and skip writes carry the request ID to the version-aware BC actions. Failed version-aware writes never fall back to unversioned PDF uploads. Old sessions cannot save or skip a replacement request.
+
+The prior finalized Contact/Treasury signature remains in place during capture. A successful replacement PNG and PDF atomically replace the current image and attach the new signed PDF. Previous PDFs and capture history remain in BC for audit. Skipping a recapture keeps the prior finalized image.

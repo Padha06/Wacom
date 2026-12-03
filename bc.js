@@ -186,7 +186,7 @@ module.exports = function (config) {
           if (dStation !== '') {
             if (dStation === targetStation) {
               console.log('[bc] Matched open dispatch by Station_Code:', d.Document_No, 'for station:', targetStation);
-              return { transactionType: d.Transaction_Type, documentNo: d.Document_No, assignedOn: d.Assigned_On };
+              return { transactionType: d.Transaction_Type, documentNo: d.Document_No, assignedOn: d.Assigned_On, requestId: d.Request_ID && !/^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(d.Request_ID) ? String(d.Request_ID).toLowerCase() : null };
             }
             // Dispatched for a different station - DO NOT match
             continue;
@@ -195,7 +195,7 @@ module.exports = function (config) {
           // If dispatch has NO Station_Code set (unassigned), fallback to checking mapped users for this station
           if (mappedUsers.has(dAssigned) || mappedUsers.has(dAssignedClean)) {
             console.log('[bc] Matched open dispatch by Assigned_By:', d.Document_No, 'for station:', targetStation);
-            return { transactionType: d.Transaction_Type, documentNo: d.Document_No, assignedOn: d.Assigned_On };
+            return { transactionType: d.Transaction_Type, documentNo: d.Document_No, assignedOn: d.Assigned_On, requestId: d.Request_ID && !/^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(d.Request_ID) ? String(d.Request_ID).toLowerCase() : null };
           }
         }
         return null;
@@ -261,25 +261,27 @@ module.exports = function (config) {
     },
 
     // Persist a skip in BC so a cold start or another browser cannot re-queue it.
-    async skipDispatch(transactionType, documentNo, stationCode, requestedBy) {
-      return await api(apiBase + '/ODataV4/TreasureSignature_SkipDispatchByKey', {
+    async skipDispatch(transactionType, documentNo, stationCode, requestedBy, requestId) {
+      const action = requestId ? 'SkipRequestByKey' : 'SkipDispatchByKey';
+      return await api(apiBase + '/ODataV4/TreasureSignature_' + action, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ transactionType, documentNo, stationCode, requestedBy })
+        body: JSON.stringify({ transactionType, documentNo, stationCode, requestedBy, ...(requestId ? {requestId} : {}) })
       });
     },
 
     // POST the signature to the OData function
-    async saveSignature(transactionType, documentNo, base64Image) {
+    async saveSignature(transactionType, documentNo, base64Image, requestId) {
       base64Image = String(base64Image || '');
       const comma = base64Image.indexOf(',');
       if (comma >= 0) base64Image = base64Image.slice(comma + 1);
 
-      const path = apiBase + '/ODataV4/TreasureSignature_UploadSignatureByKey';
+      const path = apiBase + '/ODataV4/TreasureSignature_' + (requestId ? 'UploadSignatureForRequest' : 'UploadSignatureByKey');
       const body = {
         transactionType: String(transactionType),
         documentNo: String(documentNo),
-        base64Image: base64Image
+        base64Image: base64Image,
+        ...(requestId ? {requestId} : {})
       };
       const res = await api(path, {
         method: 'POST',
@@ -290,7 +292,7 @@ module.exports = function (config) {
     },
 
     // POST the full signed PDF as an attachment to the treasury transaction.
-    async uploadDocument(transactionType, documentNo, fileName, base64Content) {
+    async uploadDocument(transactionType, documentNo, fileName, base64Content, requestId) {
       base64Content = String(base64Content || '');
       const comma = base64Content.indexOf(',');
       if (comma >= 0) base64Content = base64Content.slice(comma + 1);
@@ -299,8 +301,14 @@ module.exports = function (config) {
         transactionType: String(transactionType),
         documentNo: String(documentNo),
         fileName: String(fileName),
-        base64Content: base64Content
+        base64Content: base64Content,
+        ...(requestId ? {requestId} : {})
       };
+
+      // Never fall back to an unversioned action for a replacement capture.
+      if (requestId) return await api(apiBase + '/ODataV4/TreasureSignature_UploadDocumentForRequest', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      });
 
       // Call TreasureSignature_UploadDocumentByKey (same web service as signature upload)
       try {
