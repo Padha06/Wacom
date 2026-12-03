@@ -57,9 +57,9 @@ test('sign-in requires both identifiers and exact BC assignment', async () => {
 });
 test('session is bound to its station and cannot be passed in the URL', async () => {
   assert.equal((await request('/s/KIN002',{headers:{Cookie:cookie}})).status,200);
-  const other=await request('/s/KIN001',{headers:{Cookie:cookie}}); assert.equal(other.status,302); assert.equal(other.headers.get('location'),'/s/KIN002');
-  for (const path of ['/api/session/current?station=KIN001','/api/session/events?station=KIN001']) assert.equal((await request(path,{headers:{Cookie:cookie}})).status,403);
-  assert.equal((await request('/api/session/current',{headers:{Cookie:cookie,'x-station':'KIN001'}})).status,403);
+  const other=await request('/s/KIN001',{headers:{Cookie:cookie}}); assert.equal(other.status,302); assert.equal(other.headers.get('location'),'/');
+  for (const path of ['/api/session/current?station=KIN001','/api/session/events?station=KIN001']) assert.equal((await request(path,{headers:{Cookie:cookie}})).status,401);
+  assert.equal((await request('/api/session/current',{headers:{Cookie:cookie,'x-station':'KIN001'}})).status,401);
   assert.equal((await request('/api/status?token='+cookie.split('=')[1])).status,401);
   const bad=cookie.slice(0,-2)+'ZZ'; assert.equal((await request('/api/status',{headers:{Cookie:bad}})).status,401);
 });
@@ -92,7 +92,7 @@ test('signature conflict can be skipped durably; failed skips preserve the sessi
   const session=await (await request('/api/session',post())).json();
   const before=calls.filter(c=>c[0]==='skip').length;
   assert.equal((await request('/api/session/skip',post({sessionId:'stale'}))).status,409);
-  assert.equal((await request('/api/session/skip?station=KIN001',post({sessionId:session.id}))).status,403);
+  assert.equal((await request('/api/session/skip?station=KIN001',post({sessionId:session.id}))).status,401);
   assert.equal(calls.filter(c=>c[0]==='skip').length,before);
   signatureFails=true;
   const conflict=await request('/api/session/save',post({sessionId:session.id,base64:'DIFFERENT_SIGNATURE'}));

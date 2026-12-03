@@ -15,7 +15,7 @@ async function stationFetch(url, options) {
 }
 document.getElementById('btnLogout').addEventListener('click', async function () {
   try {
-    var response = await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' });
+    var response = await fetch(apiUrl('/api/logout'), { method: 'POST', credentials: 'same-origin' });
     if (!response.ok) throw new Error('Sign out failed. Please try again.');
     window.location.replace('/');
   } catch (error) { this.textContent = 'Retry sign out'; }

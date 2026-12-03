@@ -38,7 +38,13 @@ Connect repo, set env vars above. `config.json` is gitignored - never commit sec
 
 Start at `/` and enter both the BC user ID (or Wacom user name) and its assigned station code. The active assignment in BC is checked before a session is issued. Station codes are routing identifiers, not passwords. This preserves the existing BC-setup sign-in model; Microsoft Entra authentication or another identity provider is needed if proof of account ownership is required.
 
-Station pages and business-data APIs require a signed HttpOnly cookie. Unsigned `/s/:station` and `/m/:station` visits return to `/`; changing the URL cannot change the station assigned to a session. Static HTML cannot bypass this check. Tokens are not accepted in URL parameters or local storage. POST requests must originate from the same portal. Sessions last 12 hours; active setup checks are cached for up to 15 seconds. Sign out clears the browser cookie.
+Station pages and business-data APIs require a signed HttpOnly cookie for the selected station. Unsigned `/s/:station` and `/m/:station` visits return to `/`; changing the URL cannot grant access to another station. Static HTML cannot bypass this check. Tokens are not accepted in URL parameters or local storage. POST requests must originate from the same portal. Each station login lasts 12 hours; active setup checks are cached for up to 15 seconds. Sign out clears only the selected station's cookie.
+
+### Parallel stations in one browser
+
+Eight or more stations can be signed in independently, including separate tabs of the same browser profile. Each successful login sets its own `ws_station_<CODE>` HttpOnly cookie rather than replacing a shared login cookie. Signing in or out at one station does not change the other stations' cookies, documents, or drawings. Start a new tab at `/` and sign in with that station's registered user/code pair.
+
+The station in the page URL or API query/header selects which signed cookie to validate; it does not authorize access by itself. The signed token must match that station and its active BC setup. Requests without a station selector are accepted only if the browser has exactly one station identity. Legacy `ws_token` logins remain supported for their own station during rollout. Signing out also expires a legacy cookie for that same station, while preserving legacy logins for other stations.
 
 The signing key uses `AUTH_SECRET`, with the existing BC client secret as a fallback. There is no built-in default secret. Use the same key across instances. Legacy `APP_USERS` and `STATION_PINS` values are not used by the BC-setup login. `/api/debug` is disabled.
 

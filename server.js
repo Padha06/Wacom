@@ -302,7 +302,7 @@ const handler = async (req, res) => {
       const loggedUser = bcCheck.userId || bcCheck.wacomUserName || u;
 
       const token = auth.issue(loggedUser, targetStation, AUTH_SECRET);
-      res.setHeader('Set-Cookie', auth.cookie(token, isSecure(req)));
+      res.setHeader('Set-Cookie', auth.cookie(token, isSecure(req), targetStation));
       res.setHeader('Cache-Control', 'no-store');
       
       if (wantJson) {
@@ -312,15 +312,20 @@ const handler = async (req, res) => {
     }
 
     if (p === '/api/logout' && req.method === 'POST') {
-      res.setHeader('Set-Cookie', auth.cookie('', isSecure(req)));
-      activeUsers.clear();
+      const identity = auth.read(req, AUTH_SECRET, url.searchParams.get('station') || req.headers['x-station']);
+      if (!identity) return sendJson(res, 401, { error: 'Select the station you want to sign out of.' });
+      const cookies = [auth.cookie('', isSecure(req), identity.station)];
+      const legacy = auth.readLegacy(req, AUTH_SECRET);
+      if (legacy && legacy.station === identity.station) cookies.push(auth.cookie('', isSecure(req)));
+      res.setHeader('Set-Cookie', cookies);
+      activeUsers.delete(identity.username + '\0' + identity.station);
       return sendJson(res, 200, { ok: true });
     }
 
     // Station-scoped pages serve the kiosk (sign.html) or monitor (monitor.html) directly
     const pageMatch = p.match(/^\/(s|m)\/([A-Za-z0-9_-]+)\/?$/);
     if (pageMatch) {
-      const identity = auth.read(req, AUTH_SECRET);
+      const identity = auth.read(req, AUTH_SECRET, pageMatch[2]);
       if (!identity || !(await verifyUser(identity))) return redirectTo(res, '/');
       if (pageMatch[2].toUpperCase() !== identity.station) return redirectTo(res, '/s/' + identity.station);
       const page = pageMatch[1] === 's' ? '/sign.html' : '/monitor.html';
@@ -336,7 +341,7 @@ const handler = async (req, res) => {
 
       // All business-data routes require the cookie session. Station parameters cannot grant access.
       if (p === '/api/debug') return sendJson(res, 404, { error: 'Not found' });
-      const identity = auth.read(req, AUTH_SECRET);
+      const identity = auth.read(req, AUTH_SECRET, url.searchParams.get('station') || req.headers['x-station']);
       if (!identity || !(await verifyUser(identity))) return sendJson(res, 401, { error: 'Your session has ended. Please sign in again.' });
       const station = identity.station;
       for (const requested of [url.searchParams.get('station'), req.headers['x-station']]) {
