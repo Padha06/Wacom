@@ -361,6 +361,7 @@ const handler = async (req, res) => {
       if (!sesh) return sendJson(res, 404, { error: 'no active session' });
 
       if (p === '/api/session/stroke' && req.method === 'POST') {
+        if (['saving', 'skipping', 'signed'].includes(sesh.status)) return sendJson(res, 409, { error: 'This request is already being processed.' });
         const body = JSON.parse((await readBody(req)) || '{}');
         if (!Array.isArray(body.points) || body.points.length === 0) return sendJson(res, 400, { error: 'points required' });
         if (sesh.status !== 'signed') sesh.status = 'signing';
