@@ -1,4 +1,8 @@
 {
+  "redirects": [
+    { "source": "/sign.html", "destination": "/", "permanent": false },
+    { "source": "/monitor.html", "destination": "/", "permanent": false }
+  ],
   "functions": {
     "server.js": {
       "includeFiles": "public/**"
