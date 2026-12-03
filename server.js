@@ -41,79 +41,20 @@ const config = {
 const bc = require('./bc.js')(config);
 const { buildSignedPdf } = require('./pdf.js');
 
-// ---- Login users: APP_USERS = "user1:pass1|STATION1,user2:pass2|STATION2" ----
-// Each entry maps a login username+password to a BC station code.
-// Also supports legacy STATION_PINS fallback (warns), and strips quotes for Vercel copy-paste.
-const appUsers = new Map();
-function parseAppUsers(src) {
-  appUsers.clear();
-  const cleaned = stripQuotes(String(src || '').trim());
-  cleaned
-    .split(',')
-    .forEach(function (entry) {
-      entry = stripQuotes(entry.trim());
-      if (!entry) return;
-      const pipe = entry.indexOf('|');
-      const station = pipe > 0 ? stripQuotes(entry.slice(pipe + 1).trim()).toUpperCase() : '';
-      const cred = pipe > 0 ? entry.slice(0, pipe) : entry;
-      const colon = cred.indexOf(':');
-      if (colon > 0) {
-        const user = stripQuotes(cred.slice(0, colon).trim());
-        const pass = stripQuotes(cred.slice(colon + 1).trim());
-        if (user && pass && station) appUsers.set(user, { password: pass, station });
-      }
-    });
-}
-let _appUsersSrc = envOrFile('APP_USERS', 'appUsers', '');
-if (!_appUsersSrc) {
-  const legacy = envOrFile('STATION_PINS', 'stationPins', '');
-  if (legacy) {
-    console.warn('[auth] APP_USERS empty - ignoring legacy STATION_PINS (different format). Set APP_USERS="user:pass|STATION,..."');
-  }
-}
-parseAppUsers(_appUsersSrc);
-
-// ---- Auth sessions: stateless HMAC signed tokens for Vercel serverless ----
-const AUTH_TTL_MS = 12 * 60 * 60 * 1000; // 12h
-const AUTH_SECRET = process.env.CLIENT_SECRET || process.env.AUTH_SECRET || 'wacom-signing-station-secret-key-2026';
-
-function createAuthSession(username, station) {
-  const payload = JSON.stringify({
-    u: username,
-    s: station,
-    exp: Date.now() + AUTH_TTL_MS
-  });
-  const b64 = Buffer.from(payload).toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
-  const hmac = crypto.createHmac('sha256', AUTH_SECRET).update(b64).digest('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
-  return b64 + '.' + hmac;
-}
-
-function getAuthToken(req) {
-  const url = new URL(req.url, 'http://localhost');
-  const q = url.searchParams.get('token');
-  if (q) return q;
-  const cookies = req.headers.cookie || '';
-  const m = cookies.match(/(?:^|;\s*)ws_token=([^;]+)/);
-  return m ? decodeURIComponent(m[1]) : '';
-}
-
-function authFor(req) {
-  const tokenStr = getAuthToken(req);
-  if (!tokenStr || typeof tokenStr !== 'string') return null;
-  const parts = tokenStr.split('.');
-  if (parts.length !== 2) return null;
-  const [b64, signature] = parts;
-  const expectedHmac = crypto.createHmac('sha256', AUTH_SECRET).update(b64).digest('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
-  if (signature !== expectedHmac) return null;
-  try {
-    let rawStr = b64.replace(/-/g, '+').replace(/_/g, '/');
-    while (rawStr.length % 4 !== 0) rawStr += '=';
-    const data = JSON.parse(Buffer.from(rawStr, 'base64').toString('utf8'));
-    if (Date.now() > data.exp) return null;
-    return { username: data.u, station: data.s };
-  } catch (e) {
-    return null;
-  }
+// Cookie sessions are signed server-side and never exposed to browser JavaScript.
+const auth = require('./auth.js');
+const AUTH_SECRET = process.env.AUTH_SECRET || config.clientSecret;
+const isSecure = req => !!(process.env.VERCEL || req.socket.encrypted);
+const activeUsers = new Map();
+async function verifyUser(identity) {
+  const key = identity.username + '\0' + identity.station;
+  const hit = activeUsers.get(key);
+  if (hit && Date.now() - hit.at < 15000) return true;
+  const user = await bc.validateSignpadUser(identity.username, identity.station);
+  if (!user || !user.matched || user.active !== true || String(user.stationCode).toUpperCase() !== identity.station) return false;
+  if (activeUsers.size > 1000) activeUsers.clear();
+  activeUsers.set(key, { at: Date.now() });
+  return true;
 }
 
 // ---- Signing sessions keyed by station ----
@@ -180,7 +121,7 @@ function serveStatic(req, res, urlPath) {
   if (p === '/' || p === '') p = '/login.html';
   if (p === '/login' || p === '/login/') p = '/login.html';
   const file = path.normalize(path.join(ROOT, p));
-  if (!file.startsWith(ROOT)) {
+  if (!file.startsWith(ROOT + path.sep)) {
     res.writeHead(403); res.end(); return;
   }
   fs.readFile(file, (err, data) => {
@@ -190,7 +131,7 @@ function serveStatic(req, res, urlPath) {
     }
     res.writeHead(200, {
       'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
-      'Cache-Control': 'no-cache'
+      'Cache-Control': ['/sign.html', '/monitor.html'].includes(urlPath) ? 'no-store' : 'no-cache'
     });
     res.end(data);
   });
@@ -296,6 +237,14 @@ function sendEvent(sesh, name, data) {
 const handler = async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  if (p.startsWith('/api/') || /^\/(s|m)\//.test(p)) res.setHeader('Cache-Control', 'no-store');
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !auth.sameOrigin(req)) {
+    return sendJson(res, 403, { error: 'This request must come from the signing portal.' });
+  }
 
   try {
     // Authentication: accepts JSON ({username,password,redirect?}) or a browser
@@ -320,14 +269,15 @@ const handler = async (req, res) => {
         stationCode = String(params.get('stationCode') || '').trim();
       }
       const wantJson = ctype.indexOf('application/json') >= 0;
-      if (!u && !stationCode) {
-        const errMsg = 'Please enter a Username or Station Code.';
+      if (!u || !stationCode) {
+        const errMsg = 'Enter your Business Central user ID and assigned station code.';
         if (wantJson) return sendJson(res, 400, { error: errMsg });
         return redirectTo(res, '/login?error=1&error_msg=' + encodeURIComponent(errMsg));
       }
 
       // Query Business Central Signpad User Setup API
       const bcCheck = await bc.validateSignpadUser(u, stationCode);
+      if (bcCheck && bcCheck.apiError) return sendJson(res, 503, { error: 'Business Central could not verify your station. Contact your administrator.' });
       
       // Strictly reject any user or station not registered in Business Central
       if (!bcCheck || !bcCheck.matched) {
@@ -347,23 +297,28 @@ const handler = async (req, res) => {
       const targetStation = (bcCheck.stationCode || stationCode || bcCheck.userId).toUpperCase();
       const loggedUser = bcCheck.userId || bcCheck.wacomUserName || u;
 
-      const token = createAuthSession(loggedUser, targetStation);
-      res.setHeader('Set-Cookie', 'ws_token=' + encodeURIComponent(token) + '; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=' + (AUTH_TTL_MS / 1000));
+      const token = auth.issue(loggedUser, targetStation, AUTH_SECRET);
+      res.setHeader('Set-Cookie', auth.cookie(token, isSecure(req)));
+      res.setHeader('Cache-Control', 'no-store');
       
       if (wantJson) {
-        return sendJson(res, 200, { ok: true, token: token, station: targetStation, username: loggedUser });
+        return sendJson(res, 200, { ok: true, station: targetStation, username: loggedUser });
       }
-      return redirectTo(res, dest || ('/s/' + encodeURIComponent(targetStation) + '?token=' + encodeURIComponent(token)));
+      return redirectTo(res, '/s/' + encodeURIComponent(targetStation));
     }
 
     if (p === '/api/logout' && req.method === 'POST') {
-      res.setHeader('Set-Cookie', 'ws_token=; Path=/; HttpOnly; Max-Age=0');
+      res.setHeader('Set-Cookie', auth.cookie('', isSecure(req)));
+      activeUsers.clear();
       return sendJson(res, 200, { ok: true });
     }
 
     // Station-scoped pages serve the kiosk (sign.html) or monitor (monitor.html) directly
     const pageMatch = p.match(/^\/(s|m)\/([A-Za-z0-9_-]+)\/?$/);
     if (pageMatch) {
+      const identity = auth.read(req, AUTH_SECRET);
+      if (!identity || !(await verifyUser(identity))) return redirectTo(res, '/');
+      if (pageMatch[2].toUpperCase() !== identity.station) return redirectTo(res, '/s/' + identity.station);
       const page = pageMatch[1] === 's' ? '/sign.html' : '/monitor.html';
       return serveStatic(req, res, page);
     }
@@ -375,35 +330,19 @@ const handler = async (req, res) => {
         return sendJson(res, 200, { ok: true });
       }
 
-      if (p === '/api/status' && req.method === 'GET') {
-        const auth = authFor(req);
-        const st = (url.searchParams.get('station') || (auth && auth.station) || '').toUpperCase();
-        return sendJson(res, 200, { ok: true, station: st, token: bc.tokenInfo() });
+      // All business-data routes require the cookie session. Station parameters cannot grant access.
+      if (p === '/api/debug') return sendJson(res, 404, { error: 'Not found' });
+      const identity = auth.read(req, AUTH_SECRET);
+      if (!identity || !(await verifyUser(identity))) return sendJson(res, 401, { error: 'Your session has ended. Please sign in again.' });
+      const station = identity.station;
+      for (const requested of [url.searchParams.get('station'), req.headers['x-station']]) {
+        if (requested && String(requested).toUpperCase() !== station) return sendJson(res, 403, { error: 'This station is not assigned to your session.' });
       }
-
-      if (p === '/api/debug' && req.method === 'GET') {
-        const debugData = await bc.getDebugData();
-        return sendJson(res, 200, {
-          ok: true,
-          company: config.company,
-          hasCompanyGuid: !!config.companyGuid,
-          debug: debugData
-        });
-      }
-
-      // Station is determined from query ?station=, cookie/token auth, or header x-station
-      const auth = authFor(req);
-      const station = (url.searchParams.get('station') || (auth && auth.station) || req.headers['x-station'] || '').toUpperCase();
-      if (!station) return sendJson(res, 400, { error: 'Station is required. Pass ?station=<STATION>' });
+      if (p === '/api/status' && req.method === 'GET') return sendJson(res, 200, { ok: true, station, username: identity.username });
 
       if (p === '/api/session' && req.method === 'POST') {
         const body = JSON.parse((await readBody(req)) || '{}');
-        if (body.transactionType && body.documentNo) {
-          const tt = body.transactionType;
-          const dn = body.documentNo;
-          const sesh = makeSession(station, tt, dn, await cachedTransaction(tt, dn));
-          return sendJson(res, 200, sessionPublic(sesh));
-        }
+        if (body.transactionType || body.documentNo) return sendJson(res, 400, { error: 'Documents must be sent from Business Central.' });
         const s = await ensureActiveSession(station);
         if (s) return sendJson(res, 200, sessionPublic(s));
         return sendJson(res, 404, { error: 'No pending document for this station. Dispatch one from Business Central using "Take Vendor Signature".' });
@@ -416,7 +355,7 @@ const handler = async (req, res) => {
         return sendJson(res, 200, sessionPublic(sesh));
       }
 
-      const sesh = sessions.get(station);
+      const sesh = sessions.get(station) || await ensureActiveSession(station);
       if (!sesh) return sendJson(res, 404, { error: 'no active session' });
 
       if (p === '/api/session/stroke' && req.method === 'POST') {
@@ -446,33 +385,28 @@ const handler = async (req, res) => {
 
       if (p === '/api/session/save' && req.method === 'POST') {
         const body = JSON.parse((await readBody(req)) || '{}');
+        if (sesh.status === 'saving') return sendJson(res, 409, { error: 'This document is already being saved.' });
+        if (sesh.status === 'signed') return sendJson(res, 200, { ok: true, pdfUploaded: true, fileName: sesh.pdfFileName, savedAt: sesh.savedAt });
         if (!body.base64) return sendJson(res, 400, { error: 'base64 required' });
         sesh.status = 'saving';
         sendEvent(sesh, 'status', { status: 'saving' });
         try {
           await bc.saveSignature(sesh.transactionType, sesh.documentNo, body.base64);
+          // Keep the exact generated PDF for retry if the upload response is lost.
+          const imageHash = crypto.createHash('sha256').update(body.base64).digest('hex');
+          if (sesh.imageHash && sesh.imageHash !== imageHash) throw new Error('Retry with the original signature. A different signature has already been received.');
+          sesh.imageHash = imageHash;
+          if (!sesh.pdfBase64) sesh.pdfBase64 = await buildSignedPdf(sesh.record, body.base64);
+          if (!sesh.pdfFileName) sesh.pdfFileName = makeFileName();
+          await bc.uploadDocument(sesh.transactionType, sesh.documentNo, sesh.pdfFileName, sesh.pdfBase64);
+          const pdfResult = { fileName: sesh.pdfFileName, pdfUploaded: true, pdfError: null };
           sesh.status = 'signed';
+          sesh.error = null;
           sesh.savedAt = new Date().toISOString();
-
-          // Record as signed so this document never re-appears on the waiting window
           const signKey = station + ':' + sesh.transactionType + ':' + sesh.documentNo;
           signedDispatches.set(signKey, Date.now());
-
-          // Build the full signed PDF (report + signature) and upload it as an
-          // attachment to the same treasury transaction.
-          const pdfResult = { fileName: '', pdfUploaded: false, pdfError: null };
-          try {
-            const pdfBase64 = await buildSignedPdf(sesh.record, body.base64);
-            pdfResult.fileName = makeFileName();
-            await bc.uploadDocument(sesh.transactionType, sesh.documentNo, pdfResult.fileName, pdfBase64);
-            pdfResult.pdfUploaded = true;
-          } catch (pdfErr) {
-            pdfResult.pdfError = String(pdfErr.message || pdfErr);
-            console.error('[pdf] upload failed:', pdfResult.pdfError);
-          }
-          if (pdfResult.pdfUploaded) sendEvent(sesh, 'pdfSaved', { fileName: pdfResult.fileName });
-
-          try { await bc.completeDispatch(sesh.transactionType, sesh.documentNo); } catch (e) {}
+          sendEvent(sesh, 'pdfSaved', { fileName: pdfResult.fileName });
+          // UploadDocumentByKey already marks the AL dispatch Signed atomically.
           sendEvent(sesh, 'saved', { savedAt: sesh.savedAt });
 
           // Reset station session after kiosk displays confirmation
@@ -503,6 +437,7 @@ const handler = async (req, res) => {
       return sendJson(res, 404, { error: 'unknown api path' });
     }
 
+    if (['/sign.html', '/monitor.html'].includes(p.toLowerCase())) return redirectTo(res, '/');
     serveStatic(req, res, p);
   } catch (err) {
     console.error(err);
@@ -537,13 +472,9 @@ if (!process.env.VERCEL) {
     console.log('  Login:  /login');
     console.log('  Monitor: /m/<STATION>');
     console.log('  Kiosk:   /s/<STATION>');
-    console.log('  App users loaded: ' + appUsers.size + (appUsers.size ? ' (' + Array.from(appUsers.keys()).join(', ') + ')' : ' - SET APP_USERS env!'));
-    if (appUsers.size === 0) {
-      console.warn('  WARNING: No APP_USERS configured. Login will fail. Set APP_USERS="user1:pass1|STATION1,user2:pass2|STATION2" in env (no quotes).');
-    }
   });
 } else {
-  console.log('Running on Vercel - serverless mode, app users: ' + appUsers.size);
+  console.log('Signing portal running on Vercel');
 }
 
 // Export handler for Vercel serverless - must be a function (req,res)

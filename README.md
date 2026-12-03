@@ -20,7 +20,7 @@ Or with env vars (Railway):
 
 ```
 TENANT_ID, ENVIRONMENT, COMPANY, COMPANY_GUID, CLIENT_ID, CLIENT_SECRET
-APP_USERS="alice:pass123|CON001,bob:pass456|CON002"
+AUTH_SECRET=optional_dedicated_session_secret
 PORT=3000
 ```
 
@@ -33,3 +33,23 @@ PORT=3000
 
 ## Deploy to Railway
 Connect repo, set env vars above. `config.json` is gitignored - never commit secrets.
+
+## Station access
+
+Start at `/` and enter both the BC user ID (or Wacom user name) and its assigned station code. The active assignment in BC is checked before a session is issued. Station codes are routing identifiers, not passwords. This preserves the existing BC-setup sign-in model; Microsoft Entra authentication or another identity provider is needed if proof of account ownership is required.
+
+Station pages and business-data APIs require a signed HttpOnly cookie. Unsigned `/s/:station` and `/m/:station` visits return to `/`; changing the URL cannot change the station assigned to a session. Static HTML cannot bypass this check. Tokens are not accepted in URL parameters or local storage. POST requests must originate from the same portal. Sessions last 12 hours; active setup checks are cached for up to 15 seconds. Sign out clears the browser cookie.
+
+The signing key uses `AUTH_SECRET`, with the existing BC client secret as a fallback. There is no built-in default secret. Use the same key across instances. Legacy `APP_USERS` and `STATION_PINS` values are not used by the BC-setup login. `/api/debug` is disabled.
+
+## Saving documents
+
+Completion is confirmed only after both the signature and the PDF have been accepted by BC. PDF errors keep the signature visible for retry; retries reuse the same generated PDF bytes while the process remains available. The AL upload procedure handles the completed dispatch state. The browser monitor displays signing activity and does not replace the signing station.
+
+## Checks
+
+Run `npm test` (Node 18 or later) for authentication, station isolation, token refresh, and PDF retry checks. Tests use mock BC responses and never write to a tenant.
+
+## Hosting limits
+
+Document sessions and live strokes remain in process memory, as in the original implementation. For reliable operation across multiple serverless instances or cold starts, use shared session storage/pub-sub or a persistent server. The BC dispatch is authoritative, but a live canvas or retry PDF is not durable across process loss. The existing PDF renderer is still a single-page layout; long vouchers require pagination.

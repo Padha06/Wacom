@@ -60,7 +60,7 @@ module.exports = function (config) {
     let res = await fetch(url, Object.assign({}, options, { headers: headers }));
     if (res.status === 401) {
       await acquireToken();
-      headers.Authorization = 'Bearer ' + tok;
+      headers.Authorization = 'Bearer ' + token;
       res = await fetch(url, Object.assign({}, options, { headers: headers }));
     }
     const text = await res.text();
@@ -329,8 +329,8 @@ module.exports = function (config) {
           const uStation = String(u.Station_Code || '').trim().toLowerCase();
           const isActive = u.Active !== false;
 
-          const userMatch = !searchUser || (uId === searchUser || uWacom === searchUser || uStation === searchUser);
-          const stationMatch = !searchStation || (uStation === searchStation || uId === searchStation || uWacom === searchStation);
+          const userMatch = !!searchUser && (uId === searchUser || uWacom === searchUser);
+          const stationMatch = !!searchStation && uStation === searchStation;
 
           if (userMatch && stationMatch) {
             return {
