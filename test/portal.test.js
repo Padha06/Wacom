@@ -10,11 +10,12 @@ let pdfFails = false;
 let signatureFails = false;
 let skipFails = false;
 let hasPending = true;
+let requestId = null;
 const sample = { transactionType: 'TEST TYPE', documentNo: 'TEST-001', primaryContactCode: 'CONTACT-1', vendorName: 'Demo beneficiary', treasuryTransactionLines: [] };
 const assignedOn = new Date(Date.now() - 10000).toISOString();
 const adapter = {
   validateSignpadUser: async (u, s) => u === 'OPERATOR' && s === 'KIN002' ? { matched:true, active:true, userId:u, stationCode:s } : { notFound:true },
-  getOpenDispatch: async s => s === 'KIN002' && hasPending ? { transactionType:sample.transactionType, documentNo:sample.documentNo, assignedOn } : null,
+  getOpenDispatch: async s => s === 'KIN002' && hasPending ? { transactionType:sample.transactionType, documentNo:sample.documentNo, assignedOn, requestId } : null,
   getTreasuryTransaction: async () => sample,
   saveSignature: async (...args) => { calls.push(['signature', ...args]); if(signatureFails) throw new Error('A different signature has already been received for this dispatch.'); },
   skipDispatch: async (...args) => { calls.push(['skip', ...args]); if(skipFails) throw new Error('Simulated BC skip failure'); hasPending=false; return {value:'Skipped'}; },
@@ -103,7 +104,7 @@ test('signature conflict can be skipped durably; failed skips preserve the sessi
   assert.equal((await (await request('/api/session/current',{headers:{Cookie:cookie}})).json()).id,session.id);
   skipFails=false;
   assert.equal((await request('/api/session/skip',post({sessionId:session.id}))).status,200);
-  assert.deepEqual(calls.filter(c=>c[0]==='skip').at(-1),['skip','TEST TYPE','TEST-001','KIN002','OPERATOR']);
+  assert.deepEqual(calls.filter(c=>c[0]==='skip').at(-1),['skip','TEST TYPE','TEST-001','KIN002','OPERATOR',null]);
   assert.equal((await request('/api/session/current',{headers:{Cookie:cookie}})).status,404);
   assert.equal((await request('/api/session',post())).status,404);
   hasPending=true; sample.documentNo='TEST-002';
@@ -131,6 +132,27 @@ test('PDF failure stays retryable; completion occurs only after both uploads', a
   const uploads=calls.filter(c=>c[0]==='pdf'); assert.equal(uploads.length,2); assert.equal(uploads[0][3],uploads[1][3]); assert.equal(uploads[0][4],uploads[1][4]);
   assert.equal(calls.filter(c=>c[0]==='build').length,1);
   assert.equal((await (await request('/api/session/current',{headers:{Cookie:cookie}})).json()).status,'signed');
+});
+test('recapture of the same document uses a fresh generation and rejects the old drawing', async () => {
+  requestId='11111111-1111-4111-8111-111111111111';
+  const first=await (await request('/api/session/current',{headers:{Cookie:cookie}})).json();
+  await request('/api/session/stroke',post({points:[{x:0.1,y:0.2}]}));
+  requestId='22222222-2222-4222-8222-222222222222';
+  sample.vendorName='Updated beneficiary for recapture';
+  // Same document and Assigned On; the persisted request ID must invalidate the canvas.
+  await new Promise(resolve=>setTimeout(resolve,750));
+  const next=await (await request('/api/session/current',{headers:{Cookie:cookie}})).json();
+  assert.notEqual(next.id,first.id);
+  assert.equal(next.strokes,0);
+  assert.equal(next.record.vendorName,sample.vendorName);
+  const before=calls.filter(c=>c[0]==='signature').length;
+  assert.equal((await request('/api/session/save',post({sessionId:first.id,base64:'OLD_DRAWING'}))).status,409);
+  assert.equal((await request('/api/session/skip',post({sessionId:first.id}))).status,409);
+  assert.equal(calls.filter(c=>c[0]==='signature').length,before);
+  const saved=await request('/api/session/save',post({sessionId:next.id,base64:'NEW_SIGNATURE'}));
+  assert.equal(saved.status,200);
+  assert.equal(calls.filter(c=>c[0]==='signature').at(-1)[4],requestId);
+  assert.equal(calls.filter(c=>c[0]==='pdf').at(-1)[5],requestId);
 });
 test('logout expires the cookie', async () => {
   const response=await request('/api/logout',post()); assert.equal(response.status,200); assert.match(response.headers.get('set-cookie'),/Max-Age=0/);
