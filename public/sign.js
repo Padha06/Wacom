@@ -1,51 +1,39 @@
-// Signpad (Wacom): shows the current document's report and captures the signature.
-var STATION = '';
-(function () {
-  var m = window.location.pathname.match(/^\/[sm]\/([A-Za-z0-9_-]+)/i);
-  if (m) STATION = m[1].toUpperCase();
-  var q = new URLSearchParams(window.location.search);
-  var tok = q.get('token');
-  if (tok && typeof localStorage !== 'undefined') {
-    localStorage.setItem('ws_token', tok);
-  }
-})();
-
-function apiUrl(p) {
-  var q = new URLSearchParams(window.location.search);
-  var tok = q.get('token') || (typeof localStorage !== 'undefined' ? localStorage.getItem('ws_token') : '');
-  var params = [];
-  if (STATION) params.push('station=' + encodeURIComponent(STATION));
-  if (tok) params.push('token=' + encodeURIComponent(tok));
-  if (params.length === 0) return p;
-  return p + (p.indexOf('?') >= 0 ? '&' : '?') + params.join('&');
-}
-
 var pad = null;
 var currentSession = null;
 var handledId = null;
 var saving = false;
+var submittedImage = null;
 
 function setStatus(text, cls) {
   var el = document.getElementById('status');
   el.textContent = text;
   el.className = 'status ' + (cls || 'waiting');
+  var feedback = document.getElementById('saveFeedback');
+  if (feedback) { feedback.textContent = cls === 'error' ? text : ''; feedback.classList.toggle('hidden', cls !== 'error'); }
 }
 
 function showNoSession() {
   document.getElementById('noSession').classList.remove('hidden');
   document.getElementById('signView').classList.add('hidden');
   document.getElementById('successBox').classList.add('hidden');
+  document.getElementById('signatureSlot').replaceChildren();
+  pad = null;
   document.getElementById('btnClear').disabled = true;
   document.getElementById('btnSave').disabled = true;
 }
 
 function showSession(s) {
+  submittedImage = null;
   document.getElementById('noSession').classList.add('hidden');
   document.getElementById('successBox').classList.add('hidden');
   document.getElementById('signView').classList.remove('hidden');
 
   var paper = renderReport(document.getElementById('reportPaper'), s.record);
   var canvas = paper.querySelector('.sig-canvas');
+  document.getElementById('signatureSlot').replaceChildren(paper.querySelector('.sign-row'));
+  document.getElementById('signatureSlot').classList.remove('capture-locked');
+  document.getElementById('signingDocument').textContent = s.record.documentNo;
+  document.getElementById('signingPayee').textContent = s.record.vendorName || s.record.customerName || '—';
   pad = new SignaturePad(canvas, {
     lineWidth: 2.5,
     onStrokeEnd: function (points) { postStroke(points); }
@@ -71,7 +59,7 @@ function normalize(points) {
 async function postStroke(points) {
   if (!currentSession) return;
   try {
-    await fetch(apiUrl('/api/session/stroke'), {
+    await stationFetch(apiUrl('/api/session/stroke'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ points: normalize(points) })
@@ -81,7 +69,7 @@ async function postStroke(points) {
 
 function initPad() {
   document.getElementById('btnClear').addEventListener('click', function () {
-    if (pad) pad.clear();
+    if (pad && !saving && !submittedImage) pad.clear();
   });
 
   document.getElementById('btnSave').addEventListener('click', async function () {
@@ -91,20 +79,27 @@ function initPad() {
       return;
     }
     saving = true;
+    submittedImage = submittedImage || pad.dataUrl();
+    document.getElementById('signatureSlot').classList.add('capture-locked');
+    document.getElementById('btnSave').disabled = true;
+    document.getElementById('btnClear').disabled = true;
     setStatus('Saving signature…', 'saving');
     try {
-      var res = await fetch(apiUrl('/api/session/save'), {
+      var res = await stationFetch(apiUrl('/api/session/save'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ base64: pad.dataUrl() })
+        body: JSON.stringify({ base64: submittedImage })
       });
       if (!res.ok) {
         var err = await res.json();
         setStatus('Save failed: ' + (err.error || res.status), 'error');
         saving = false;
+        document.getElementById('btnSave').disabled = false;
+        document.getElementById('btnClear').disabled = true;
         return;
       }
-      var data = await res.json().catch(function () { return {}; });
+      var data = await res.json();
+      if (!data.pdfUploaded) throw new Error(data.pdfError || 'The signed PDF could not be saved. Keep your signature and retry.');
       document.getElementById('signView').classList.add('hidden');
       document.getElementById('successBox').classList.remove('hidden');
       document.getElementById('sDoc').textContent = currentSession.record.documentNo;
@@ -125,14 +120,16 @@ function initPad() {
     } catch (e) {
       setStatus('Save failed: ' + e.message, 'error');
       saving = false;
+      document.getElementById('btnSave').disabled = false;
+      document.getElementById('btnClear').disabled = true;
     }
   });
 }
 
 async function poll() {
-  if (saving) return;
+  if (saving || document.getElementById('successBox').classList.contains('hidden') === false) return;
   try {
-    var res = await fetch(apiUrl('/api/session/current'));
+    var res = await stationFetch(apiUrl('/api/session/current'));
     if (res.status === 401 || res.status === 404) {
       if (currentSession) { currentSession = null; handledId = null; showNoSession(); }
       setStatus('Station ' + (STATION || '') + ': Ready & waiting for document…', 'waiting');

@@ -121,7 +121,7 @@ async function buildSignedPdf(rec, signatureImageBase64) {
   page.drawText('S&K SUPERMARCHE RDC', {
     x: textX, y: curY - 14, size: 15, font: bold, color: cNavy
   });
-  page.drawText('Distribution \u2022 Kinshasa \u2022 Lubumbashi \u2022 Goma \u2022 RDC', {
+  page.drawText('Distribution \u2022 Lubumbashi \u2022 Gombe \u2022 Kolwezi \u2022 RDC', {
     x: textX, y: curY - 27, size: 8, font: font, color: cGrayText
   });
   page.drawText('DIRECTION FINANCI\u00c8RE \u2022 D\u00c9PARTEMENT TR\u00c9SORERIE', {
