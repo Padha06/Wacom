@@ -24,6 +24,7 @@ function showNoSession() {
 
 function showSession(s) {
   submittedImage = null;
+  document.getElementById('btnSkip').disabled = false;
   document.getElementById('noSession').classList.add('hidden');
   document.getElementById('successBox').classList.add('hidden');
   document.getElementById('signView').classList.remove('hidden');
@@ -68,6 +69,43 @@ async function postStroke(points) {
 }
 
 function initPad() {
+  var skipDialog = document.getElementById('skipDialog');
+  document.getElementById('btnSkip').addEventListener('click', function () {
+    if (!saving && currentSession) skipDialog.showModal();
+  });
+  document.getElementById('btnCancelSkip').addEventListener('click', function () { skipDialog.close(); });
+  document.getElementById('btnConfirmSkip').addEventListener('click', async function () {
+    if (saving || !currentSession) return;
+    saving = true;
+    this.disabled = true;
+    document.getElementById('btnSave').disabled = true;
+    document.getElementById('btnClear').disabled = true;
+    document.getElementById('btnSkip').disabled = true;
+    skipDialog.close();
+    setStatus('Skipping request…', 'saving');
+    try {
+      var response = await stationFetch(apiUrl('/api/session/skip'), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: currentSession.id })
+      });
+      var result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Unable to skip this request.');
+      currentSession = null;
+      handledId = null;
+      submittedImage = null;
+      showNoSession();
+      setStatus('Request closed. Waiting for the next document…', 'waiting');
+    } catch (error) {
+      setStatus('Skip failed: ' + error.message, 'error');
+      document.getElementById('btnSave').disabled = false;
+      document.getElementById('btnClear').disabled = !!submittedImage;
+    } finally {
+      saving = false;
+      this.disabled = false;
+      document.getElementById('btnSkip').disabled = false;
+    }
+  });
+
   document.getElementById('btnClear').addEventListener('click', function () {
     if (pad && !saving && !submittedImage) pad.clear();
   });
@@ -83,12 +121,13 @@ function initPad() {
     document.getElementById('signatureSlot').classList.add('capture-locked');
     document.getElementById('btnSave').disabled = true;
     document.getElementById('btnClear').disabled = true;
+    document.getElementById('btnSkip').disabled = true;
     setStatus('Saving signature…', 'saving');
     try {
       var res = await stationFetch(apiUrl('/api/session/save'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ base64: submittedImage })
+        body: JSON.stringify({ base64: submittedImage, sessionId: currentSession.id })
       });
       if (!res.ok) {
         var err = await res.json();
@@ -96,6 +135,7 @@ function initPad() {
         saving = false;
         document.getElementById('btnSave').disabled = false;
         document.getElementById('btnClear').disabled = true;
+        document.getElementById('btnSkip').disabled = false;
         return;
       }
       var data = await res.json();
@@ -122,6 +162,7 @@ function initPad() {
       saving = false;
       document.getElementById('btnSave').disabled = false;
       document.getElementById('btnClear').disabled = true;
+      document.getElementById('btnSkip').disabled = false;
     }
   });
 }
