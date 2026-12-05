@@ -11,12 +11,14 @@ let signatureFails = false;
 let skipFails = false;
 let hasPending = true;
 let requestId = null;
+let reportFails = false;
 const sample = { transactionType: 'TEST TYPE', documentNo: 'TEST-001', primaryContactCode: 'CONTACT-1', vendorName: 'Demo beneficiary', treasuryTransactionLines: [] };
 const assignedOn = new Date(Date.now() - 10000).toISOString();
 const adapter = {
   validateSignpadUser: async (u, s) => u === 'OPERATOR' && s === 'KIN002' ? { matched:true, active:true, userId:u, stationCode:s } : { notFound:true },
   getOpenDispatch: async s => s === 'KIN002' && hasPending ? { transactionType:sample.transactionType, documentNo:sample.documentNo, assignedOn, requestId } : null,
   getTreasuryTransaction: async () => sample,
+  getVendorReport: async (...args) => { calls.push(['report',...args]); if(reportFails) throw new Error('Applied entries changed after dispatch'); return {version:1,contactName:'Selected contact name',localCurrencyCode:'CDF',applications:[{entryNo:1,externalDocumentNo:'123456',currencyCode:'USD',amountToApply:'-300',remainingAmount:'-1000',leftoverAmount:'700'}]}; },
   saveSignature: async (...args) => { calls.push(['signature', ...args]); if(signatureFails) throw new Error('A different signature has already been received for this dispatch.'); },
   skipDispatch: async (...args) => { calls.push(['skip', ...args]); if(skipFails) throw new Error('Simulated BC skip failure'); hasPending=false; return {value:'Skipped'}; },
   uploadDocument: async (...args) => { calls.push(['pdf', ...args]); if(pdfFails) throw new Error('Simulated PDF upload failure'); },
@@ -153,6 +155,23 @@ test('recapture of the same document uses a fresh generation and rejects the old
   assert.equal(saved.status,200);
   assert.equal(calls.filter(c=>c[0]==='signature').at(-1)[4],requestId);
   assert.equal(calls.filter(c=>c[0]==='pdf').at(-1)[5],requestId);
+});
+test('new report data is loaded for its request and failures remain skippable without allowing a signature', async () => {
+  requestId='33333333-3333-4333-8333-333333333333';
+  sample.vendorReportVersion=1;
+  const session=await (await request('/api/session/current',{headers:{Cookie:cookie}})).json();
+  assert.equal(session.record.vendorReport.contactName,'Selected contact name');
+  assert.equal(session.record.vendorReport.applications[0].externalDocumentNo,'123456');
+  assert.equal(calls.filter(c=>c[0]==='report').at(-1)[3],requestId);
+  hasPending=false;
+  await request('/api/session/save',post({sessionId:session.id,base64:'STALE'}));
+  hasPending=true; reportFails=true;
+  const blocked=await (await request('/api/session/current',{headers:{Cookie:cookie}})).json();
+  assert.equal(blocked.status,'blocked');
+  assert.match(blocked.error,/Applied entries changed/);
+  assert.equal((await request('/api/session/save',post({sessionId:blocked.id,base64:'DO_NOT_SAVE'}))).status,409);
+  assert.equal((await request('/api/session/skip',post({sessionId:blocked.id}))).status,200);
+  reportFails=false;
 });
 test('logout expires the cookie', async () => {
   const response=await request('/api/logout',post()); assert.equal(response.status,200); assert.match(response.headers.get('set-cookie'),/Max-Age=0/);
