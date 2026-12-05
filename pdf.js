@@ -65,6 +65,7 @@ function fitText(font, text, maxW, size) {
  */
 async function buildSignedPdf(rec, signatureImageBase64) {
   rec = rec || {};
+  if (rec.vendorReport) return require('./vendor-pdf.js').buildVendorPdf(rec, signatureImageBase64);
   const doc = await PDFDocument.create();
   const page = doc.addPage([PAGE_W, PAGE_H]);
 
