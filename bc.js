@@ -260,6 +260,16 @@ module.exports = function (config) {
       }
     },
 
+    async getVendorReport(transactionType, documentNo, requestId) {
+      const response = await api(apiBase + '/ODataV4/TreasureSignature_GetVendorReportData', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({transactionType, documentNo, requestId:requestId || '00000000-0000-0000-0000-000000000000'})
+      });
+      const report = typeof response?.value === 'string' ? JSON.parse(response.value) : response?.value;
+      if (!report || report.version !== 1 || !Array.isArray(report.applications)) throw new Error('Business Central returned invalid vendor report data.');
+      return report;
+    },
+
     // Persist a skip in BC so a cold start or another browser cannot re-queue it.
     async skipDispatch(transactionType, documentNo, stationCode, requestedBy, requestId) {
       const action = requestId ? 'SkipRequestByKey' : 'SkipDispatchByKey';

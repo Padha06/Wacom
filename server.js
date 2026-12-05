@@ -76,6 +76,7 @@ function mapTransaction(rec) {
     vendorName: rec.vendorName,
     customerName: rec.customerName,
     primaryContactCode: rec.primaryContactCode,
+    vendorReport: rec.vendorReport || null,
     documentAttached: rec.documentAttached,
     lines: (rec.treasuryTransactionLines || []).map(function (l) {
       return {
@@ -196,6 +197,7 @@ function makeSession(station, tt, dn, record, assignedOn, requestId) {
 
 async function ensureActiveSession(station) {
   const cur = sessions.get(station);
+  if (cur?.status === 'blocked' && Date.now() - cur.blockedAt < 5000) return cur;
   // When idle (no session yet), query immediately so a newly dispatched document
   // appears on the very next poll (~1s). When a session is active, throttle.
   const dispatch = await checkDispatchQueue(station, !cur || cur.status === 'signed');
@@ -215,7 +217,7 @@ async function ensureActiveSession(station) {
   }
 
   // Same dispatch as the current session -> keep it (do not reset the canvas).
-  if (cur && cur.status !== 'signed' &&
+  if (cur && cur.status !== 'signed' && cur.status !== 'blocked' &&
       cur.transactionType === dispatch.transactionType &&
       cur.documentNo === dispatch.documentNo && cur.id === dispatchId) {
     return cur;
@@ -225,10 +227,22 @@ async function ensureActiveSession(station) {
   txCache.delete(dispatch.transactionType + '\u0000' + dispatch.documentNo);
   try {
     const record = await cachedTransaction(dispatch.transactionType, dispatch.documentNo);
+    if (Number(record.vendorReportVersion) >= 1) {
+      try {
+        record.vendorReport = await bc.getVendorReport(dispatch.transactionType, dispatch.documentNo, dispatch.requestId);
+      } catch (error) {
+        const blocked = makeSession(station, dispatch.transactionType, dispatch.documentNo, record, dispatch.assignedOn, dispatch.requestId);
+        blocked.id += '-blocked';
+        blocked.status = 'blocked';
+        blocked.blockedAt = Date.now();
+        blocked.error = 'Unable to load applied vendor entries: ' + String(error.message || error);
+        return blocked;
+      }
+    }
     return makeSession(station, dispatch.transactionType, dispatch.documentNo, record, dispatch.assignedOn, dispatch.requestId);
   } catch (err) {
     console.error('[server] cachedTransaction failed for', dispatch, err.message);
-    return null;
+    throw new Error('Unable to load the signing document: ' + String(err.message || err));
   }
 }
 
@@ -368,7 +382,7 @@ const handler = async (req, res) => {
       if (!sesh) return sendJson(res, 404, { error: 'no active session' });
 
       if (p === '/api/session/stroke' && req.method === 'POST') {
-        if (['saving', 'skipping', 'signed'].includes(sesh.status)) return sendJson(res, 409, { error: 'This request is already being processed.' });
+        if (['saving', 'skipping', 'signed', 'blocked'].includes(sesh.status)) return sendJson(res, 409, { error: 'This request is not ready for signature input.' });
         const body = JSON.parse((await readBody(req)) || '{}');
         if (!Array.isArray(body.points) || body.points.length === 0) return sendJson(res, 400, { error: 'points required' });
         if (sesh.status !== 'signed') sesh.status = 'signing';
@@ -396,6 +410,7 @@ const handler = async (req, res) => {
       if (p === '/api/session/save' && req.method === 'POST') {
         const body = JSON.parse((await readBody(req)) || '{}');
         if (body.sessionId !== sesh.id) return sendJson(res, 409, { error: 'The station request changed. Refresh before submitting.' });
+        if (sesh.status === 'blocked') return sendJson(res, 409, { error: sesh.error });
         if (['saving', 'skipping'].includes(sesh.status)) return sendJson(res, 409, { error: 'This request is already being processed.' });
         if (sesh.status === 'signed') return sendJson(res, 200, { ok: true, pdfUploaded: true, fileName: sesh.pdfFileName, savedAt: sesh.savedAt });
         if (!body.base64) return sendJson(res, 400, { error: 'base64 required' });

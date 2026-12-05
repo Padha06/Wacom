@@ -3,6 +3,17 @@ const assert=require('node:assert/strict');
 const realFetch=global.fetch;
 const makeBC=require('../bc.js');
 after(()=>{global.fetch=realFetch;});
+test('vendor report reads the selected request and preserves invariant ledger decimal strings',async()=>{
+  const report={version:1,contactName:'Contact Name',localCurrencyCode:'CDF',applications:[{externalDocumentNo:'123456',currencyCode:'USD',amountToApply:'-300.00',remainingAmount:'-1000.00',leftoverAmount:'700.00'}]};
+  global.fetch=async(url,options)=>{
+    if(String(url).includes('/token')) return new Response(JSON.stringify({access_token:'mock-token',expires_in:3600}),{status:200});
+    assert.match(String(url),/TreasureSignature_GetVendorReportData/);
+    assert.equal(JSON.parse(options.body).requestId,'00000000-0000-0000-0000-000000000000');
+    return new Response(JSON.stringify({value:JSON.stringify(report)}),{status:200});
+  };
+  const bc=makeBC({tenantId:'demo',environment:'sandbox',company:'Demo',clientId:'mock',clientSecret:'mock'});
+  assert.deepEqual(await bc.getVendorReport('TEST','DOC-1',null),report);
+});
 test('recapture adapter carries the persisted request ID through all writes without unsafe fallback',async()=>{
   const requestId='11111111-1111-4111-8111-111111111111';
   const actions=[];

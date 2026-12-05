@@ -96,6 +96,9 @@ async function waitForDispatch() {
     var s = await res.json();
     if (session && session.id === s.id) return;
     session = s;
+    if (s.status === 'blocked') {
+      closeStream(); showWaiting(); setStatus(s.error || 'Vendor application details are unavailable.', 'error'); return;
+    }
     showReport(session.record);
     setStatus(s.status === 'signed' ? 'Signed — ready for the next document.' : 'Waiting for the customer to sign…', 'waiting');
     if (s.status !== 'signed') alertUser();
