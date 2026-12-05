@@ -29,6 +29,22 @@ function showSession(s) {
   document.getElementById('successBox').classList.add('hidden');
   document.getElementById('signView').classList.remove('hidden');
 
+  if (s.status === 'blocked') {
+    pad = null;
+    document.getElementById('reportPaper').replaceChildren();
+    var unavailable = document.createElement('p');
+    unavailable.className = 'paper';
+    unavailable.textContent = 'Applied vendor entry details are unavailable. This request cannot be signed. You can skip it and send a fresh request from Business Central.';
+    document.getElementById('reportPaper').appendChild(unavailable);
+    document.getElementById('signatureSlot').replaceChildren();
+    document.getElementById('signingDocument').textContent = s.record.documentNo;
+    document.getElementById('signingPayee').textContent = s.record.vendorName || '—';
+    document.getElementById('btnSave').disabled = true;
+    document.getElementById('btnClear').disabled = true;
+    setStatus(s.error || 'Vendor application details are unavailable.', 'error');
+    return;
+  }
+
   var paper = renderReport(document.getElementById('reportPaper'), s.record);
   var canvas = paper.querySelector('.sig-canvas');
   document.getElementById('signatureSlot').replaceChildren(paper.querySelector('.sign-row'));
@@ -97,8 +113,8 @@ function initPad() {
       setStatus('Request closed. Waiting for the next document…', 'waiting');
     } catch (error) {
       setStatus('Skip failed: ' + error.message, 'error');
-      document.getElementById('btnSave').disabled = false;
-      document.getElementById('btnClear').disabled = !!submittedImage;
+      document.getElementById('btnSave').disabled = currentSession && currentSession.status === 'blocked';
+      document.getElementById('btnClear').disabled = !!submittedImage || (currentSession && currentSession.status === 'blocked');
     } finally {
       saving = false;
       this.disabled = false;
@@ -177,8 +193,8 @@ async function poll() {
       return;
     }
     if (!res.ok) {
-      if (currentSession) { currentSession = null; handledId = null; showNoSession(); }
-      setStatus('Station ' + (STATION || '') + ': Ready & waiting for document…', 'waiting');
+      var problem = await res.json().catch(function () { return {}; });
+      setStatus(problem.error || 'Unable to load the signing document. Please retry.', 'error');
       return;
     }
     var s = await res.json().catch(function () { return null; });
@@ -194,7 +210,7 @@ async function poll() {
         setStatus('Done', 'signed');
       } else {
         showSession(s);
-        setStatus(s.status === 'saving' ? 'Saving…' : 'Please sign with the pen', s.status === 'saving' ? 'saving' : 'ready');
+        if (s.status !== 'blocked') setStatus(s.status === 'saving' ? 'Saving…' : 'Please sign with the pen', s.status === 'saving' ? 'saving' : 'ready');
       }
     }
   } catch (e) {
