@@ -266,22 +266,22 @@ function renderVendorReport(container, rec) {
   paper.appendChild(finance);
   var table = document.createElement('table'); table.className = 'lines vendor-lines';
   var head = document.createElement('thead');
-  head.innerHTML = '<tr><th class="num">Amount to Apply</th><th class="num">Remaining Amount</th><th class="num">Leftover Amount</th></tr>';
+  head.innerHTML = '<tr><th>External Document No.</th><th class="num">Amount to Apply</th><th class="num">Remaining Amount to Apply</th><th class="num">Leftover Amount</th></tr>';
   table.appendChild(head);
   var body = document.createElement('tbody');
-  function reference(text, cls) { var row = document.createElement('tr'); row.className=cls || 'entry-reference'; var cell=td(text); cell.colSpan=3; row.appendChild(cell); body.appendChild(row); }
-  function amounts(entry, cls) { var row=document.createElement('tr'); if(cls) row.className=cls; ['amountToApply','remainingAmount','leftoverAmount'].forEach(function(key){row.appendChild(td(VendorReport.format(entry[key]),'num'));}); body.appendChild(row); }
+  function reference(text, cls) { var row = document.createElement('tr'); row.className=cls || 'entry-reference'; var cell=td(text); cell.colSpan=4; row.appendChild(cell); body.appendChild(row); }
+  function amounts(entry, cls) { var row=document.createElement('tr'); if(cls) row.className=cls; row.appendChild(td(cls ? 'TOTAL · '+entry.currencyCode : (entry.externalDocumentNo || '—'))); ['amountToApply','remainingAmount','leftoverAmount'].forEach(function(key){row.appendChild(td(VendorReport.format(entry[key]),'num'));}); body.appendChild(row); }
   model.entries.forEach(function(entry){
-    reference('External Document No.: '+(entry.externalDocumentNo || '—')+' · '+entry.currencyCode+(entry.documentNo ? ' · Document: '+entry.documentNo : ''));
+    reference(entry.currencyCode+(entry.documentNo ? ' · Document: '+entry.documentNo : ''));
     amounts(entry);
   });
   if (!model.entries.length) reference('Aucune écriture fournisseur appliquée / No applied vendor entries.','empty-lines');
   if (model.totals.length) {
     reference('END SUMMARY / RÉCAPITULATIF','summary-title');
-    model.totals.forEach(function(total){reference('TOTAL · '+total.currencyCode); amounts(total,'totals');});
+    model.totals.forEach(function(total){amounts(total,'totals');});
   }
   table.appendChild(body); paper.appendChild(table);
-  var formula=document.createElement('p'); formula.className='report-formula'; formula.textContent='Leftover Amount = Amount to Apply − Remaining Amount'; paper.appendChild(formula);
+  var formula=document.createElement('p'); formula.className='report-formula'; formula.textContent='Leftover Amount = Amount to Apply − Remaining Amount to Apply'; paper.appendChild(formula);
   var footer=document.createElement('div'); footer.className='paper-footer';
   footer.innerHTML='<div class="paper-certif">Par la présente, le bénéficiaire soussigné confirme la réception exacte du montant indiqué ci-dessus de S&amp;K Supermarche RDC.</div><div class="sign-row"><div class="sign-box"><div class="sign-box-header"><span class="sign-tag">SIGNATURE MANUSCRITE DU BÉNÉFICIAIRE</span></div><canvas class="sig-canvas"></canvas><div class="sign-line"><span>Signer à l\'aide du stylet Wacom &bull; Sign with pen</span></div></div></div>';
   paper.appendChild(footer); container.appendChild(paper); return paper;
