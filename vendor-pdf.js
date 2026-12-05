@@ -62,21 +62,24 @@ async function buildVendorPdf(record, signature) {
   }
   function tableHeader() {
     page.drawRectangle({x:MARGIN,y:y-24,width:CONTENT,height:24,color:navy});
-    ['Amount to Apply','Remaining Amount','Leftover Amount'].forEach((label,index)=>{
-      const x=MARGIN+(index+1)*CONTENT/3-9-bold.widthOfTextAtSize(label,8);
-      text(label,x,y-16,8,bold,white);
+    ['External Document No.','Amount to Apply','Remaining Amount to Apply','Leftover Amount'].forEach((label,index)=>{
+      const x=MARGIN+index*CONTENT/4+7;
+      wrap(label,CONTENT/4-14,7,bold).forEach((line,i)=>text(line,x,y-10-i*8,7,bold,white));
     });
     y-=24;
   }
   function amounts(entry,total=false) {
-    page.drawRectangle({x:MARGIN,y:y-25,width:CONTENT,height:25,color:total?light:white,borderColor:border,borderWidth:.5});
+    const references=wrap(total?'TOTAL | '+entry.currencyCode:entry.externalDocumentNo||'—',CONTENT/4-14,8,total?bold:normal);
+    const height=Math.max(25,references.length*10+12);
+    page.drawRectangle({x:MARGIN,y:y-height,width:CONTENT,height,color:total?light:white,borderColor:border,borderWidth:.5});
+    references.forEach((line,i)=>text(line,MARGIN+7,y-15-i*10,8,total?bold:normal));
     ['amountToApply','remainingAmount','leftoverAmount'].forEach((key,index)=>{
       const label=safe(Report.format(entry[key])), font=total?bold:normal;
       let size=9;
-      while(font.widthOfTextAtSize(label,size)>CONTENT/3-18 && size>6) size-=.25;
-      text(label,MARGIN+(index+1)*CONTENT/3-9-font.widthOfTextAtSize(label,size),y-16,size,font);
+      while(font.widthOfTextAtSize(label,size)>CONTENT/4-18 && size>6) size-=.25;
+      text(label,MARGIN+(index+2)*CONTENT/4-9-font.widthOfTextAtSize(label,size),y-16,size,font);
     });
-    y-=25;
+    y-=height;
   }
   newPage();
   card([['N° DOCUMENT',record.documentNo],['TYPE DE DOCUMENT',record.documentType||'Payment'],['DATE DE COMPTABILISATION',date(record.postingDate)]]);
@@ -88,9 +91,10 @@ async function buildVendorPdf(record, signature) {
   space(70); tableHeader();
   if(!model.entries.length) {text('No applied vendor entries / Aucune écriture fournisseur appliquée.',MARGIN+9,y-20,8,normal,gray);y-=38;}
   for(const entry of model.entries) {
-    const reference='External Document No.: '+(entry.externalDocumentNo||'—')+'  |  '+entry.currencyCode+(entry.documentNo?'  |  Document: '+entry.documentNo:'');
+    const reference=entry.currencyCode+(entry.documentNo?'  |  Document: '+entry.documentNo:'');
     const lines=wrap(reference,CONTENT-18,8), height=lines.length*11+12;
-    if(space(height+25)) tableHeader();
+    const amountHeight=Math.max(25,wrap(entry.externalDocumentNo||'—',CONTENT/4-14,8).length*10+12);
+    if(space(height+amountHeight)) tableHeader();
     page.drawRectangle({x:MARGIN,y:y-height,width:CONTENT,height,color:light,borderColor:border,borderWidth:.5});
     lines.forEach((line,index)=>text(line,MARGIN+9,y-14-index*11,8,normal,gray));
     y-=height; amounts(entry);
@@ -102,11 +106,11 @@ async function buildVendorPdf(record, signature) {
     text('END SUMMARY / RÉCAPITULATIF',MARGIN+9,y-16,9,bold,white); y-=24;
     for(const total of model.totals) {
       if(space(46)) tableHeader();
-      text('TOTAL  |  '+total.currencyCode,MARGIN+9,y-14,8,bold,blue);y-=21;amounts(total,true);
+      amounts(total,true);
     }
   }
   space(30); y-=18;
-  text('Leftover Amount = Amount to Apply - Remaining Amount',MARGIN,y,8,normal,gray);
+  text('Leftover Amount = Amount to Apply - Remaining Amount to Apply',MARGIN,y,8,normal,gray);
   space(183); y-=26;
   const notice=wrap('Par la présente, le bénéficiaire soussigné confirme la réception exacte du montant indiqué ci-dessus de S&K Supermarche RDC.',CONTENT,8);
   notice.forEach(line=>{text(line,MARGIN,y,8,normal,gray);y-=11;});
